@@ -1,44 +1,96 @@
 import { useState } from 'react';
 import { api } from './api';
-export const ROLE = { admin: 'ADMIN', chair: 'CHAIRPERSON', staff: 'INSTRUCTOR' };
+export const EMPTY = { years: [], courses: [], reqs: [], semesters: [], current_semester: 0 };
 export const fmt = t => new Date(t).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+export const fmtD = d => new Date(d + 'T00:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+export const semText = s => (s ? s.name + ' · ' + fmtD(s.start_date) + ' – ' + fmtD(s.end_date) : 'No semester dates set yet');
 export const Badge = ({ s }) => <span className={'bd ' + s.toLowerCase()}>{s}</span>;
 export const Stat = ({ n, l }) => <div className="card stat"><b>{n}</b><small>{l}</small></div>;
 export const Card = ({ t, children }) => <div className="card">{t && <div className="ch">{t}</div>}{children}</div>;
-export const YearPicker = ({ years, value, onChange }) => (
-  <select value={value} onChange={e => onChange(e.target.value)}>{years.map(y => <option key={y.id} value={y.id}>{'School Year ' + y.name + (y.active ? ' (active)' : '')}</option>)}</select>);
+export const Msg = ({ m }) => (m ? <div className={'msg ' + m.t}>{m.s}</div> : null);
 export function useMsg() {
   const [m, setM] = useState(null);
   return [m, x => { setM(x); if (x) setTimeout(() => setM(null), 6000); }];
 }
-export const Msg = ({ m }) => (m ? <div className={'msg ' + m.t}>{m.s}</div> : null);
-
-function CourseChecks({ courses, value, onChange }) {
-  const toggle = id => onChange(value.includes(id) ? value.filter(x => x !== id) : [...value, id]);
-  return <div className="form" style={{ flexBasis: '100%' }}><small className="sub" style={{ margin: 0 }}>Courses:</small>
-    {courses.map(c => <label key={c.id} style={{ display: 'flex', gap: 4, alignItems: 'center' }}><input type="checkbox" checked={value.includes(c.id)} onChange={() => toggle(c.id)} />{c.name}</label>)}</div>;
+export function PeriodPicker({ meta, value, def, onChange }) {
+  const opts = meta.years.flatMap(y => {
+    const ss = meta.semesters.filter(s => s.school_year_id === y.id);
+    return ss.length ? ss.map(s => ({ v: y.id + ':' + s.id, l: y.name + ' · ' + s.name })) : [{ v: y.id + ':0', l: 'School Year ' + y.name }];
+  });
+  return <select value={value} onChange={e => onChange(e.target.value)}>{opts.map(o => <option key={o.v} value={o.v}>{o.l + (o.v === def ? ' (current)' : '')}</option>)}</select>;
 }
-function CoursePick({ role, courses, f, set }) {
-  if (role === 'chair') return <CourseChecks courses={courses} value={f.course_ids} onChange={v => set({ course_ids: v })} />;
-  if (role === 'staff') return <select value={f.course_id} onChange={e => set({ course_id: +e.target.value })}>{courses.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select>;
-  return null;
+
+export function useSubjects(init = []) {
+  const [list, setList] = useState(init); const [text, setText] = useState('');
+  return {
+    list, text, setText,
+    add: () => { const t = text.trim(); if (t && !list.includes(t)) setList([...list, t]); setText(''); },
+    remove: x => setList(list.filter(y => y !== x)),
+    all: () => [...new Set([...list, text.trim()].filter(Boolean))],
+  };
+}
+export const SubjectEditor = ({ st }) => (
+  <div style={{ flexBasis: '100%' }}>
+    <div className="form">
+      <input style={{ flex: 1, minWidth: 220 }} placeholder="Subject handled, e.g. ITEC 101 - Intro to Computing" value={st.text}
+        onChange={e => st.setText(e.target.value)} onKeyDown={e => e.key === 'Enter' && st.add()} />
+      <button type="button" className="btn" onClick={st.add}>+ Add subject</button>
+    </div>
+    <div className="chips">{st.list.map(x => <span key={x} className="chip">{x}<button type="button" onClick={() => st.remove(x)}>✕</button></span>)}</div>
+  </div>
+);
+function CourseChecks({ courses, value, onChange, label }) {
+  const toggle = id => onChange(value.includes(id) ? value.filter(x => x !== id) : [...value, id]);
+  return <div className="form" style={{ flexBasis: '100%' }}><small className="sub" style={{ margin: 0 }}>{label}</small>
+    {courses.map(c => <label key={c.id} className="chk"><input type="checkbox" checked={value.includes(c.id)} onChange={() => toggle(c.id)} />{c.code}</label>)}</div>;
 }
 
 export function AccountForm({ roles, courses = [], onDone, onMsg }) {
-  const [f, setF] = useState({ name: '', username: '', password: '', role: roles[0], course_id: courses[0]?.id || '', course_ids: [] });
-  const patch = o => setF(x => ({ ...x, ...o })); const set = k => e => patch({ [k]: e.target.value });
+  const opts = [];
+  courses.forEach(c => ['staff', 'chair'].filter(r => roles.includes(r)).forEach(r => opts.push({ v: r + ':' + c.id, l: c.code + (r === 'chair' ? '-Chairperson' : '-Faculty') })));
+  if (roles.includes('admin')) opts.push({ v: 'admin:', l: 'Administrator' });
+  const [des, setDes] = useState(''); const [ids, setIds] = useState([]); const [f, setF] = useState({ name: '', username: '', password: '' });
+  const st = useSubjects();
+  const cur = opts.some(o => o.v === des) ? des : (opts[0] ? opts[0].v : '');
+  const [role, cid] = cur.split(':');
+  const chairIds = role === 'chair' ? (ids.length ? ids : [+cid]) : [];
+  const set = k => e => setF({ ...f, [k]: e.target.value });
+  const pick = v => { setDes(v); setIds(v.startsWith('chair:') ? [+v.split(':')[1]] : []); };
   const add = async () => {
-    try { await api('/users', { method: 'POST', body: f }); patch({ name: '', username: '', password: '', course_ids: [] }); onMsg({ t: 'ok', s: 'Account added.' }); onDone(); }
-    catch (x) { onMsg({ t: 'err', s: x.message }); }
+    try {
+      await api('/users', { method: 'POST', body: { ...f, role, course_id: +cid || null, course_ids: chairIds, subjects: st.all() } });
+      setF({ name: '', username: '', password: '' }); st.list.length = 0; st.setText(''); onMsg({ t: 'ok', s: 'Account added.' }); onDone();
+    } catch (x) { onMsg({ t: 'err', s: x.message }); }
   };
   return (
     <div className="form">
       <input placeholder="Full name" value={f.name} onChange={set('name')} />
       <input placeholder="Username" value={f.username} onChange={set('username')} />
       <input type="password" placeholder="Password (6+)" value={f.password} onChange={set('password')} />
-      {roles.length > 1 && <select value={f.role} onChange={set('role')}>{roles.map(r => <option key={r} value={r}>{ROLE[r]}</option>)}</select>}
-      <CoursePick role={f.role} courses={courses} f={f} set={patch} />
+      <select value={cur} onChange={e => pick(e.target.value)}>{opts.map(o => <option key={o.v} value={o.v}>{o.l}</option>)}</select>
+      {role === 'chair' && <CourseChecks courses={courses} value={chairIds} onChange={setIds} label="Chairperson of:" />}
+      {role === 'staff' && <SubjectEditor st={st} />}
       <button className="btn f" onClick={add}>Add account</button>
+    </div>
+  );
+}
+
+function EditPanel({ u, courses, onClose, onDone, onMsg }) {
+  const [name, setName] = useState(u.name); const [password, setPassword] = useState('');
+  const [cid, setCid] = useState(u.course_ids[0] || (courses[0] ? courses[0].id : '')); const [ids, setIds] = useState(u.course_ids || []);
+  const st = useSubjects(u.subjects || []);
+  const save = async () => {
+    try { await api('/users/' + u.id, { method: 'PATCH', body: { name, password, course_id: cid, course_ids: ids, subjects: st.all() } }); onMsg({ t: 'ok', s: 'Account updated.' }); onClose(); onDone(); }
+    catch (x) { onMsg({ t: 'err', s: x.message }); }
+  };
+  return (
+    <div className="form">
+      <input value={name} onChange={e => setName(e.target.value)} placeholder="Full name" />
+      <input type="password" value={password} onChange={e => setPassword(e.target.value)} placeholder="New password (optional)" />
+      {u.role === 'staff' && <select value={cid} onChange={e => setCid(+e.target.value)}>{courses.map(c => <option key={c.id} value={c.id}>{c.code} – {c.name}</option>)}</select>}
+      {u.role === 'chair' && <CourseChecks courses={courses} value={ids} onChange={setIds} label="Chairperson of:" />}
+      {u.role === 'staff' && <SubjectEditor st={st} />}
+      <button className="btn f" onClick={save}>Save</button><button className="btn" onClick={onClose}>Cancel</button>
     </div>
   );
 }
@@ -49,23 +101,13 @@ export function AccountTable({ list, meId, courses = [], onDone, onMsg }) {
     if (!confirm('Delete ' + u.name + '? Their submitted files will be deleted too.')) return;
     try { await api('/users/' + u.id, { method: 'DELETE' }); onDone(); } catch (x) { onMsg({ t: 'err', s: x.message }); }
   };
-  const start = u => setEd({ id: u.id, role: u.role, name: u.name, password: '', course_id: u.course_id || courses[0]?.id || '', course_ids: u.course_ids || [] });
-  const patch = o => setEd(x => ({ ...x, ...o }));
-  const save = async () => {
-    try { await api('/users/' + ed.id, { method: 'PATCH', body: ed }); setEd(null); onMsg({ t: 'ok', s: 'Account updated.' }); onDone(); }
-    catch (x) { onMsg({ t: 'err', s: x.message }); }
-  };
   return (
     <div className="tw"><table>
-      <thead><tr><th>Name</th><th>Username</th><th>Role</th><th>Course</th><th></th></tr></thead>
+      <thead><tr><th>Name</th><th>Username</th><th>Designation</th><th>Subjects</th><th></th></tr></thead>
       <tbody>{list.map(u => [
-        <tr key={u.id}><td>{u.name}</td><td>{u.username}</td><td>{ROLE[u.role]}</td><td>{u.course || '—'}</td>
-          <td><button className="btn" onClick={() => start(u)}>Edit</button>{u.id !== meId && <button className="btn r" onClick={() => del(u)}>Delete</button>}</td></tr>,
-        ed && ed.id === u.id && <tr key={u.id + 'e'}><td colSpan="5" style={{ background: 'var(--bg)' }}><div className="form">
-          <input value={ed.name} onChange={e => patch({ name: e.target.value })} placeholder="Full name" />
-          <input type="password" value={ed.password} onChange={e => patch({ password: e.target.value })} placeholder="New password (optional)" />
-          <CoursePick role={ed.role} courses={courses} f={ed} set={patch} />
-          <button className="btn f" onClick={save}>Save</button><button className="btn" onClick={() => setEd(null)}>Cancel</button></div></td></tr>
+        <tr key={u.id}><td>{u.name}</td><td>{u.username}</td><td><span className="tag">{u.designation}</span></td><td className="wrap">{(u.subjects || []).join('; ') || '—'}</td>
+          <td><button className="btn" onClick={() => setEd(u.id)}>Edit</button>{u.id !== meId && <button className="btn r" onClick={() => del(u)}>Delete</button>}</td></tr>,
+        ed === u.id && <tr key={u.id + 'e'}><td colSpan="5" className="editrow"><EditPanel u={u} courses={courses} onClose={() => setEd(null)} onDone={onDone} onMsg={onMsg} /></td></tr>
       ])}</tbody>
     </table></div>
   );

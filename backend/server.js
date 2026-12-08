@@ -3,7 +3,7 @@ import express from 'express'; import cors from 'cors'; import mysql from 'mysql
 import bcrypt from 'bcryptjs'; import jwt from 'jsonwebtoken'; import multer from 'multer';
 import fs from 'fs'; import path from 'path'; import crypto from 'crypto';
 
-const pool = mysql.createPool({ host: process.env.DB_HOST || 'localhost', user: process.env.DB_USER || 'root', password: process.env.DB_PASS || '', database: process.env.DB_NAME || 'ers' });
+const pool = mysql.createPool({ host: process.env.DB_HOST || 'localhost', user: process.env.DB_USER || 'root', password: process.env.DB_PASS || '', database: process.env.DB_NAME || 'ers', dateStrings: ['DATE'] });
 const q = async (sql, p = []) => (await pool.query(sql, p))[0];
 const SECRET = process.env.JWT_SECRET || 'change-me';
 fs.mkdirSync('uploads', { recursive: true });
@@ -17,6 +17,20 @@ const upload = multer({
 // Chairpersons can handle many courses: table is created automatically
 await q('CREATE TABLE IF NOT EXISTS user_courses (user_id INT NOT NULL, course_id INT NOT NULL, PRIMARY KEY (user_id, course_id))');
 await q("INSERT IGNORE INTO user_courses (user_id, course_id) SELECT id, course_id FROM users WHERE role='chair' AND course_id IS NOT NULL");
+// New tables/columns are created automatically
+await q('CREATE TABLE IF NOT EXISTS user_subjects (id INT AUTO_INCREMENT PRIMARY KEY, user_id INT NOT NULL, subject VARCHAR(160) NOT NULL)');
+await q('CREATE TABLE IF NOT EXISTS semesters (id INT AUTO_INCREMENT PRIMARY KEY, school_year_id INT NOT NULL, name VARCHAR(40) NOT NULL, start_date DATE NOT NULL, end_date DATE NOT NULL)');
+if (!(await q("SHOW COLUMNS FROM submissions LIKE 'subject_id'")).length) {
+  await q('ALTER TABLE submissions ADD COLUMN subject_id INT NOT NULL DEFAULT 0, ADD COLUMN semester_id INT NOT NULL DEFAULT 0');
+  await q('ALTER TABLE submissions ADD UNIQUE KEY uniq_sub (user_id, requirement_id, subject_id, school_year_id, semester_id)');
+  try { for (const n of new Set((await q("SHOW INDEX FROM submissions WHERE Non_unique=0")).map(i => i.Key_name))) if (!['PRIMARY', 'uniq_sub'].includes(n)) await q('ALTER TABLE submissions DROP INDEX `' + n + '`'); }
+  catch (e) { console.warn('Could not drop old index:', e.message); }
+}
+const CODES = { 'BS Agricultural and Biosystems Engineering': 'BSABE', 'BS Architecture': 'BSArch', 'BS Civil Engineering': 'BSCE', 'BS Computer Engineering': 'BSCpE', 'BS Computer Science': 'BSCS', 'BS Electrical Engineering': 'BSEE', 'BS Electronics and Communication Engineering': 'BSECE', 'BS Industrial Engineering': 'BSIE', 'BS Industrial Technology': 'BSIndT', 'BS Information Technology': 'BSIT' };
+const codeOf = n => CODES[n] || (!/\s/.test(n) ? n : (/^BS\s/i.test(n) ? 'BS' : '') + n.replace(/^BS\s+/i, '').split(/\s+/).filter(w => /^[A-Z]/.test(w)).map(w => w[0]).join(''));
+const designation = (u, courses) => u.role === 'admin' ? 'Administrator' : (u.course_ids || []).map(id => codeOf((courses.find(c => c.id === id) || {}).name || '?')).join('/') + (u.role === 'chair' ? '-Chairperson' : '-Faculty');
+const pickSemester = rows => { const t = new Date().toLocaleDateString('en-CA'); return rows.find(r => r.start_date <= t && t <= r.end_date) || [...rows].reverse().find(r => r.start_date <= t) || rows[0] || null; };
+const semesterFor = async yearId => (pickSemester(await q('SELECT * FROM semesters WHERE school_year_id=? ORDER BY start_date', [yearId])) || { id: 0 }).id;
 const courseIdsOf = async u => u.role === 'chair' ? (await q('SELECT course_id FROM user_courses WHERE user_id=?', [u.id])).map(r => r.course_id) : (u.course_id ? [u.course_id] : []);
 const inList = ids => (ids.length ? ids : [0]);
 const setChairCourses = async (id, ids) => { await q('DELETE FROM user_courses WHERE user_id=?', [id]); for (const c of ids) await q('INSERT INTO user_courses VALUES(?,?)', [id, c]); };
@@ -48,12 +62,36 @@ app.post('/api/login', wrap(async (req, res) => {
   if (!u || !(await bcrypt.compare(req.body.password || '', u.password_hash))) return res.status(401).json({ error: 'Wrong username or password.' });
   res.json({ token: jwt.sign({ id: u.id }, SECRET, { expiresIn: '8h' }) });
 }));
-app.get('/api/me', auth(), (req, res) => res.json(req.user));
+app.get('/api/me', auth(), wrap(async (req, res) => {
+  const courses = await q('SELECT id,name FROM courses');
+  res.json({ ...req.user, designation: designation(req.user, courses), course: req.user.course_ids.map(i => (courses.find(c => c.id === i) || {}).name).filter(Boolean).join(', ') });
+}));
+app.post('/api/me/password', auth(), wrap(async (req, res) => {
+  const { current, next } = req.body; const [u] = await q('SELECT password_hash FROM users WHERE id=?', [req.user.id]);
+  if (!(await bcrypt.compare(current || '', u.password_hash))) return res.status(400).json({ error: 'Current password is wrong.' });
+  if (!next || next.length < 6) return res.status(400).json({ error: 'New password must be 6+ characters.' });
+  await q('UPDATE users SET password_hash=? WHERE id=?', [await bcrypt.hash(next, 10), req.user.id]); res.json({ ok: true });
+}));
+app.get('/api/my-subjects', auth(), wrap(async (req, res) => res.json(await q('SELECT id, subject name FROM user_subjects WHERE user_id=? ORDER BY id', [req.user.id]))));
 
 // ---- School years, courses, requirements (admin controls)
 const T = { years: 'school_years', courses: 'courses', requirements: 'requirements' };
-app.get('/api/meta', auth(), wrap(async (req, res) => res.json({
-  years: await q('SELECT * FROM school_years ORDER BY name DESC'), courses: await q('SELECT * FROM courses ORDER BY name'), reqs: await q('SELECT * FROM requirements ORDER BY id') })));
+app.get('/api/meta', auth(), wrap(async (req, res) => {
+  const years = await q('SELECT * FROM school_years ORDER BY name DESC');
+  const courses = (await q('SELECT * FROM courses ORDER BY name')).map(c => ({ ...c, code: codeOf(c.name) }));
+  const ay = years.find(y => y.active);
+  res.json({ years, courses, reqs: await q('SELECT * FROM requirements ORDER BY id'), semesters: await q('SELECT * FROM semesters ORDER BY start_date'), current_semester: ay ? await semesterFor(ay.id) : 0 });
+}));
+const semOk = b => b.school_year_id && b.name && b.start_date && b.end_date && b.end_date >= b.start_date;
+app.post('/api/semesters', auth('admin'), wrap(async (req, res) => {
+  const b = req.body; if (!semOk(b)) return res.status(400).json({ error: 'Choose a semester and enter a start date and an end date (end must not be before start).' });
+  await q('INSERT INTO semesters(school_year_id,name,start_date,end_date) VALUES(?,?,?,?)', [b.school_year_id, b.name, b.start_date, b.end_date]); res.json({ ok: true });
+}));
+app.put('/api/semesters/:id', auth('admin'), wrap(async (req, res) => {
+  const b = req.body; if (!semOk(b)) return res.status(400).json({ error: 'Enter valid start and end dates.' });
+  await q('UPDATE semesters SET start_date=?, end_date=? WHERE id=?', [b.start_date, b.end_date, req.params.id]); res.json({ ok: true });
+}));
+app.delete('/api/semesters/:id', auth('admin'), wrap(async (req, res) => { await q('DELETE FROM semesters WHERE id=?', [req.params.id]); res.json({ ok: true }); }));
 app.post('/api/:t(years|courses|requirements)', auth('admin'), wrap(async (req, res) => {
   if (!req.body.name?.trim()) return res.status(400).json({ error: 'Name is required.' });
   await q(`INSERT INTO ${T[req.params.t]}(name) VALUES(?)`, [req.body.name.trim()]); res.json({ ok: true });
@@ -67,12 +105,22 @@ app.get('/api/users', auth('admin', 'chair'), wrap(async (req, res) => {
     : await q('SELECT id,name,username,role,course_id FROM users WHERE role="staff" AND course_id IN (?) ORDER BY name', [inList(req.user.course_ids)]);
   const names = Object.fromEntries((await q('SELECT id,name FROM courses')).map(c => [c.id, c.name]));
   const uc = await q('SELECT user_id,course_id FROM user_courses');
+  const courseRows = await q('SELECT id,name FROM courses'); const subs = await q('SELECT user_id,subject FROM user_subjects ORDER BY id');
   res.json(rows.map(u => {
     const ids = u.role === 'chair' ? uc.filter(x => x.user_id === u.id).map(x => x.course_id) : (u.course_id ? [u.course_id] : []);
-    return { ...u, course_ids: ids, course: ids.map(i => names[i]).filter(Boolean).join(', ') };
+    return { ...u, course_ids: ids, course: ids.map(i => names[i]).filter(Boolean).join(', '), designation: designation({ role: u.role, course_ids: ids }, courseRows), subjects: subs.filter(x => x.user_id === u.id).map(x => x.subject) };
   }));
 }));
 const idsFrom = v => (Array.isArray(v) ? v : []).map(Number).filter(Boolean);
+const cleanSubjects = v => [...new Set((Array.isArray(v) ? v : []).map(x => String(x).trim()).filter(Boolean))].slice(0, 20);
+const syncSubjects = async (uid, names) => {
+  const cur = await q('SELECT id,subject FROM user_subjects WHERE user_id=?', [uid]);
+  for (const r of cur) if (!names.includes(r.subject)) {
+    for (const f of await q('SELECT stored_name FROM submissions WHERE subject_id=?', [r.id])) fs.rm(path.join('uploads', f.stored_name), () => {});
+    await q('DELETE FROM submissions WHERE subject_id=?', [r.id]); await q('DELETE FROM user_subjects WHERE id=?', [r.id]);
+  }
+  for (const n of names) if (!cur.some(r => r.subject === n)) await q('INSERT INTO user_subjects(user_id,subject) VALUES(?,?)', [uid, n]);
+};
 app.post('/api/users', auth('admin', 'chair'), wrap(async (req, res) => {
   let { name, username, password, role, course_id, course_ids } = req.body; course_id = +course_id || null;
   if (req.user.role === 'chair') { role = 'staff'; if (!req.user.course_ids.includes(course_id)) return res.status(400).json({ error: 'Choose one of your courses.' }); }
@@ -80,8 +128,11 @@ app.post('/api/users', auth('admin', 'chair'), wrap(async (req, res) => {
   const ids = idsFrom(course_ids);
   if (role === 'chair' && !ids.length) return res.status(400).json({ error: 'Choose at least one course.' });
   if (role === 'staff' && !course_id) return res.status(400).json({ error: 'Choose a course.' });
+  const subjects = cleanSubjects(req.body.subjects);
+  if (role === 'staff' && !subjects.length) return res.status(400).json({ error: 'Add at least one subject.' });
   const r = await q('INSERT INTO users(name,username,password_hash,role,course_id) VALUES(?,?,?,?,?)', [name, username.toLowerCase(), await bcrypt.hash(password, 10), role, role === 'staff' ? course_id : null]);
   if (role === 'chair') await setChairCourses(r.insertId, ids);
+  if (role === 'staff') await syncSubjects(r.insertId, subjects);
   res.json({ ok: true });
 }));
 app.patch('/api/users/:id', auth('admin', 'chair'), wrap(async (req, res) => {
@@ -90,6 +141,9 @@ app.patch('/api/users/:id', auth('admin', 'chair'), wrap(async (req, res) => {
   const { name, password } = req.body;
   if (name?.trim()) await q('UPDATE users SET name=? WHERE id=?', [name.trim(), t.id]);
   if (password) { if (password.length < 6) return res.status(400).json({ error: 'Password must be 6+ characters.' }); await q('UPDATE users SET password_hash=? WHERE id=?', [await bcrypt.hash(password, 10), t.id]); }
+  if (t.role === 'staff' && Array.isArray(req.body.subjects)) {
+    const names = cleanSubjects(req.body.subjects); if (!names.length) return res.status(400).json({ error: 'Add at least one subject.' }); await syncSubjects(t.id, names);
+  }
   if (t.role === 'staff' && req.body.course_id) {
     const c = +req.body.course_id;
     if (req.user.role === 'chair' && !req.user.course_ids.includes(c)) return res.status(400).json({ error: 'Choose one of your courses.' });
@@ -105,7 +159,7 @@ app.delete('/api/users/:id', auth('admin', 'chair'), wrap(async (req, res) => {
   const [t] = await q('SELECT role,course_id FROM users WHERE id=?', [req.params.id]);
   if (!t || +req.params.id === req.user.id || (req.user.role === 'chair' && (t.role !== 'staff' || !req.user.course_ids.includes(t.course_id)))) return res.status(403).json({ error: 'Not allowed.' });
   for (const f of await q('SELECT stored_name FROM submissions WHERE user_id=?', [req.params.id])) fs.rm(path.join('uploads', f.stored_name), () => {});
-  await q('DELETE FROM submissions WHERE user_id=?', [req.params.id]); await q('DELETE FROM user_courses WHERE user_id=?', [req.params.id]);
+  await q('DELETE FROM submissions WHERE user_id=?', [req.params.id]); await q('DELETE FROM user_courses WHERE user_id=?', [req.params.id]); await q('DELETE FROM user_subjects WHERE user_id=?', [req.params.id]);
   await q('DELETE FROM users WHERE id=?', [req.params.id]); res.json({ ok: true });
 }));
 
@@ -113,18 +167,21 @@ app.delete('/api/users/:id', auth('admin', 'chair'), wrap(async (req, res) => {
 const activeYear = async () => (await q('SELECT id FROM school_years WHERE active=1'))[0];
 app.get('/api/submissions', auth(), wrap(async (req, res) => {
   const y = req.query.year ? { id: +req.query.year } : await activeYear(); if (!y) return res.json([]);
-  let sql = 'SELECT s.id,s.user_id,u.name user_name,s.requirement_id,r.name requirement,s.file_name,s.size,s.status,s.created_at FROM submissions s JOIN users u ON u.id=s.user_id JOIN requirements r ON r.id=s.requirement_id WHERE s.school_year_id=?';
-  const p = [y.id];
+  let sql = 'SELECT s.id,s.user_id,u.name user_name,s.requirement_id,r.name requirement,s.file_name,s.size,s.status,s.created_at,s.subject_id,sb.subject subject_name FROM submissions s JOIN users u ON u.id=s.user_id JOIN requirements r ON r.id=s.requirement_id LEFT JOIN user_subjects sb ON sb.id=s.subject_id WHERE s.school_year_id=? AND s.semester_id=?';
+  const sem = req.query.semester !== undefined ? +req.query.semester : await semesterFor(y.id);
+  const p = [y.id, sem];
   if (req.user.role === 'staff') { sql += ' AND s.user_id=?'; p.push(req.user.id); }
   else if (req.user.role === 'chair') { sql += ' AND u.course_id IN (?)'; p.push(inList(req.user.course_ids)); }
   res.json(await q(sql + ' ORDER BY s.created_at DESC', p));
 }));
 app.post('/api/submissions', auth('staff'), upload.single('file'), wrap(async (req, res) => {
-  const y = await activeYear(), rid = +req.body.requirementId;
-  if (!y || !rid || !req.file) { if (req.file) fs.rm(req.file.path, () => {}); return res.status(400).json({ error: !y ? 'No active school year yet.' : 'Missing file or requirement.' }); }
-  const [old] = await q('SELECT stored_name FROM submissions WHERE user_id=? AND requirement_id=? AND school_year_id=?', [req.user.id, rid, y.id]);
-  await q('INSERT INTO submissions(user_id,requirement_id,school_year_id,file_name,stored_name,size) VALUES(?,?,?,?,?,?) ON DUPLICATE KEY UPDATE file_name=VALUES(file_name),stored_name=VALUES(stored_name),size=VALUES(size),status="Submitted",created_at=NOW()',
-    [req.user.id, rid, y.id, req.file.originalname, req.file.filename, req.file.size]);
+  const y = await activeYear(), rid = +req.body.requirementId, sid = +req.body.subjectId;
+  const [sb] = sid ? await q('SELECT id FROM user_subjects WHERE id=? AND user_id=?', [sid, req.user.id]) : [];
+  if (!y || !rid || !sb || !req.file) { if (req.file) fs.rm(req.file.path, () => {}); return res.status(400).json({ error: !y ? 'No active school year yet.' : !sb ? 'Choose one of your subjects.' : 'Missing file or requirement.' }); }
+  const sem = await semesterFor(y.id);
+  const [old] = await q('SELECT stored_name FROM submissions WHERE user_id=? AND requirement_id=? AND subject_id=? AND school_year_id=? AND semester_id=?', [req.user.id, rid, sid, y.id, sem]);
+  await q('INSERT INTO submissions(user_id,requirement_id,subject_id,school_year_id,semester_id,file_name,stored_name,size) VALUES(?,?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE file_name=VALUES(file_name),stored_name=VALUES(stored_name),size=VALUES(size),status="Submitted",created_at=NOW()',
+    [req.user.id, rid, sid, y.id, sem, req.file.originalname, req.file.filename, req.file.size]);
   if (old) fs.rm(path.join('uploads', old.stored_name), () => {});
   res.json({ ok: true });
 }));

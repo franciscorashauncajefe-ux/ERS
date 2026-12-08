@@ -8,11 +8,14 @@ CREATE TABLE users (
   password_hash VARCHAR(100) NOT NULL, role ENUM('admin','chair','staff') NOT NULL, course_id INT NULL,
   FOREIGN KEY (course_id) REFERENCES courses(id) ON DELETE SET NULL);
 CREATE TABLE submissions (
-  id INT AUTO_INCREMENT PRIMARY KEY, user_id INT NOT NULL, requirement_id INT NOT NULL, school_year_id INT NOT NULL,
+  id INT AUTO_INCREMENT PRIMARY KEY, user_id INT NOT NULL, requirement_id INT NOT NULL, school_year_id INT NOT NULL, subject_id INT NOT NULL DEFAULT 0, semester_id INT NOT NULL DEFAULT 0,
   file_name VARCHAR(255) NOT NULL, stored_name VARCHAR(100) NOT NULL, size INT NOT NULL,
   status ENUM('Submitted','Approved','Incomplete') DEFAULT 'Submitted', created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-  UNIQUE (user_id, requirement_id, school_year_id),
+  UNIQUE KEY uniq_sub (user_id, requirement_id, subject_id, school_year_id, semester_id),
   FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
   FOREIGN KEY (requirement_id) REFERENCES requirements(id) ON DELETE CASCADE,
   FOREIGN KEY (school_year_id) REFERENCES school_years(id) ON DELETE CASCADE);
 INSERT INTO requirements(name) VALUES ('Enrollment Form'),('Grade Report'),('Health Certificate'),('Good Moral Certificate'),('Certificate of Residency');
+CREATE TABLE user_courses (user_id INT NOT NULL, course_id INT NOT NULL, PRIMARY KEY (user_id, course_id));
+CREATE TABLE user_subjects (id INT AUTO_INCREMENT PRIMARY KEY, user_id INT NOT NULL, subject VARCHAR(160) NOT NULL);
+CREATE TABLE semesters (id INT AUTO_INCREMENT PRIMARY KEY, school_year_id INT NOT NULL, name VARCHAR(40) NOT NULL, start_date DATE NOT NULL, end_date DATE NOT NULL);

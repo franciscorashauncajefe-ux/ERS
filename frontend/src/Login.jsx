@@ -12,14 +12,17 @@ export default function Login({ setup, onIn }) {
     } catch (x) { setErr(x.message); }
   };
   return (
-    <div className="login"><div className="card cb">
-      <h2>End Semester Requirements System</h2>
-      <p className="sub">{setup ? 'First setup: create the Admin account.' : 'Sign in to continue.'}</p>
-      {err && <div className="msg err">{err}</div>}
-      {setup && <input placeholder="Full name" value={f.name} onChange={set('name')} />}
-      <input placeholder="Username" value={f.username} onChange={set('username')} />
-      <input type="password" placeholder="Password" value={f.password} onChange={set('password')} onKeyDown={e => e.key === 'Enter' && go()} />
-      <button className="btn f" style={{ width: '100%', padding: 10 }} onClick={go}>{setup ? 'Create Admin & Sign in' : 'Sign in'}</button>
-    </div></div>
+    <div className="auth">
+      <div className="auth-l"><img src="/logo.png" className="auth-logo" alt="Cavite State University logo" /><h1>End Semester Requirements System</h1><p>Cavite State University</p></div>
+      <div className="auth-r"><div className="auth-card">
+        <h2>{setup ? 'Create Admin account' : 'Welcome back'}</h2>
+        <p className="sub">{setup ? 'First setup: this will be the main administrator.' : 'Sign in to continue.'}</p>
+        {err && <div className="msg err">{err}</div>}
+        {setup && <input placeholder="Full name" value={f.name} onChange={set('name')} />}
+        <input placeholder="Username" value={f.username} onChange={set('username')} />
+        <input type="password" placeholder="Password" value={f.password} onChange={set('password')} onKeyDown={e => e.key === 'Enter' && go()} />
+        <button className="btn f big" onClick={go}>{setup ? 'Create Admin & Sign in' : 'Sign in'}</button>
+      </div></div>
+    </div>
   );
 }
