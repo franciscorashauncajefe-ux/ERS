@@ -1,9 +1,12 @@
 import { useState } from 'react';
 import { api } from './api';
-export const EMPTY = { years: [], courses: [], reqs: [], semesters: [], current_semester: 0 };
+export const EMPTY = { years: [], courses: [], reqs: [], semesters: [], colleges: [], departments: [], current_semester: 0 };
 export const fmt = t => new Date(t).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
 export const fmtD = d => new Date(d + 'T00:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
 export const semText = s => (s ? s.name + ' · ' + fmtD(s.start_date) + ' – ' + fmtD(s.end_date) : 'No semester dates set yet');
+export const pwHint = 'Password: at least 8 characters, 1 uppercase letter and 1 special character.';
+export const pwError = p => (!p || p.length < 8 ? 'Password must be at least 8 characters.' : !/[A-Z]/.test(p) ? 'Password needs at least 1 uppercase letter.' : !/[^A-Za-z0-9]/.test(p) ? 'Password needs at least 1 special character (for example ! @ # $).' : '');
+export const fileOk = f => /\.(pdf|jpe?g|png|gif|webp)$/i.test(f.name);
 export const Badge = ({ s }) => <span className={'bd ' + s.toLowerCase()}>{s}</span>;
 export const Stat = ({ n, l }) => <div className="card stat"><b>{n}</b><small>{l}</small></div>;
 export const Card = ({ t, children }) => <div className="card">{t && <div className="ch">{t}</div>}{children}</div>;
@@ -27,6 +30,7 @@ export function useSubjects(init = []) {
     add: () => { const t = text.trim(); if (t && !list.includes(t)) setList([...list, t]); setText(''); },
     remove: x => setList(list.filter(y => y !== x)),
     all: () => [...new Set([...list, text.trim()].filter(Boolean))],
+    reset: () => { setList([]); setText(''); },
   };
 }
 export const SubjectEditor = ({ st }) => (
@@ -45,11 +49,12 @@ function CourseChecks({ courses, value, onChange, label }) {
     {courses.map(c => <label key={c.id} className="chk"><input type="checkbox" checked={value.includes(c.id)} onChange={() => toggle(c.id)} />{c.code}</label>)}</div>;
 }
 
-export function AccountForm({ roles, courses = [], onDone, onMsg }) {
+export function AccountForm({ roles, courses = [], departments, onDone, onMsg }) {
   const opts = [];
   courses.forEach(c => ['staff', 'chair'].filter(r => roles.includes(r)).forEach(r => opts.push({ v: r + ':' + c.id, l: c.code + (r === 'chair' ? '-Chairperson' : '-Faculty') })));
   if (roles.includes('admin')) opts.push({ v: 'admin:', l: 'Administrator' });
-  const [des, setDes] = useState(''); const [ids, setIds] = useState([]); const [f, setF] = useState({ name: '', username: '', password: '' });
+  const blank = { name: '', username: '', password: '', job_title: '', department_id: '' };
+  const [des, setDes] = useState(''); const [ids, setIds] = useState([]); const [f, setF] = useState(blank);
   const st = useSubjects();
   const cur = opts.some(o => o.v === des) ? des : (opts[0] ? opts[0].v : '');
   const [role, cid] = cur.split(':');
@@ -57,45 +62,53 @@ export function AccountForm({ roles, courses = [], onDone, onMsg }) {
   const set = k => e => setF({ ...f, [k]: e.target.value });
   const pick = v => { setDes(v); setIds(v.startsWith('chair:') ? [+v.split(':')[1]] : []); };
   const add = async () => {
+    const pe = pwError(f.password); if (pe) return onMsg({ t: 'err', s: pe });
     try {
       await api('/users', { method: 'POST', body: { ...f, role, course_id: +cid || null, course_ids: chairIds, subjects: st.all() } });
-      setF({ name: '', username: '', password: '' }); st.list.length = 0; st.setText(''); onMsg({ t: 'ok', s: 'Account added.' }); onDone();
+      setF(blank); st.reset(); onMsg({ t: 'ok', s: 'Account added.' }); onDone();
     } catch (x) { onMsg({ t: 'err', s: x.message }); }
   };
   return (
     <div className="form">
       <input placeholder="Full name" value={f.name} onChange={set('name')} />
       <input placeholder="Username" value={f.username} onChange={set('username')} />
-      <input type="password" placeholder="Password (6+)" value={f.password} onChange={set('password')} />
+      <input type="password" placeholder="Password" value={f.password} onChange={set('password')} />
       <select value={cur} onChange={e => pick(e.target.value)}>{opts.map(o => <option key={o.v} value={o.v}>{o.l}</option>)}</select>
+      {role !== 'admin' && <input placeholder="Designation (e.g. Instructor I)" value={f.job_title} onChange={set('job_title')} />}
+      {departments && role !== 'admin' && <select value={f.department_id} onChange={set('department_id')}><option value="">Department…</option>{departments.map(d => <option key={d.id} value={d.id}>{d.label}</option>)}</select>}
       {role === 'chair' && <CourseChecks courses={courses} value={chairIds} onChange={setIds} label="Chairperson of:" />}
       {role === 'staff' && <SubjectEditor st={st} />}
+      <small className="hint">{pwHint}</small>
       <button className="btn f" onClick={add}>Add account</button>
     </div>
   );
 }
 
-function EditPanel({ u, courses, onClose, onDone, onMsg }) {
-  const [name, setName] = useState(u.name); const [password, setPassword] = useState('');
+function EditPanel({ u, courses, departments, onClose, onDone, onMsg }) {
+  const [name, setName] = useState(u.name); const [password, setPassword] = useState(''); const [jt, setJt] = useState(u.job_title || ''); const [dep, setDep] = useState(u.department_id || '');
   const [cid, setCid] = useState(u.course_ids[0] || (courses[0] ? courses[0].id : '')); const [ids, setIds] = useState(u.course_ids || []);
   const st = useSubjects(u.subjects || []);
   const save = async () => {
-    try { await api('/users/' + u.id, { method: 'PATCH', body: { name, password, course_id: cid, course_ids: ids, subjects: st.all() } }); onMsg({ t: 'ok', s: 'Account updated.' }); onClose(); onDone(); }
+    if (password) { const pe = pwError(password); if (pe) return onMsg({ t: 'err', s: pe }); }
+    try { await api('/users/' + u.id, { method: 'PATCH', body: { name, password, job_title: jt, department_id: dep, course_id: cid, course_ids: ids, subjects: st.all() } }); onMsg({ t: 'ok', s: 'Account updated.' }); onClose(); onDone(); }
     catch (x) { onMsg({ t: 'err', s: x.message }); }
   };
   return (
     <div className="form">
       <input value={name} onChange={e => setName(e.target.value)} placeholder="Full name" />
       <input type="password" value={password} onChange={e => setPassword(e.target.value)} placeholder="New password (optional)" />
+      {u.role !== 'admin' && <input value={jt} onChange={e => setJt(e.target.value)} placeholder="Designation (e.g. Instructor I)" />}
+      {departments && u.role !== 'admin' && <select value={dep} onChange={e => setDep(e.target.value)}><option value="">Department…</option>{departments.map(d => <option key={d.id} value={d.id}>{d.label}</option>)}</select>}
       {u.role === 'staff' && <select value={cid} onChange={e => setCid(+e.target.value)}>{courses.map(c => <option key={c.id} value={c.id}>{c.code} – {c.name}</option>)}</select>}
       {u.role === 'chair' && <CourseChecks courses={courses} value={ids} onChange={setIds} label="Chairperson of:" />}
       {u.role === 'staff' && <SubjectEditor st={st} />}
+      <small className="hint">Leave the password blank to keep the current one. {pwHint}</small>
       <button className="btn f" onClick={save}>Save</button><button className="btn" onClick={onClose}>Cancel</button>
     </div>
   );
 }
 
-export function AccountTable({ list, meId, courses = [], onDone, onMsg }) {
+export function AccountTable({ list, meId, courses = [], departments, onDone, onMsg }) {
   const [ed, setEd] = useState(null);
   const del = async u => {
     if (!confirm('Delete ' + u.name + '? Their submitted files will be deleted too.')) return;
@@ -103,11 +116,12 @@ export function AccountTable({ list, meId, courses = [], onDone, onMsg }) {
   };
   return (
     <div className="tw"><table>
-      <thead><tr><th>Name</th><th>Username</th><th>Designation</th><th>Subjects</th><th></th></tr></thead>
+      <thead><tr><th>Name</th><th>Username</th><th>Role</th><th>Designation</th><th>Department</th><th>Subjects</th><th></th></tr></thead>
       <tbody>{list.map(u => [
-        <tr key={u.id}><td>{u.name}</td><td>{u.username}</td><td><span className="tag">{u.designation}</span></td><td className="wrap">{(u.subjects || []).join('; ') || '—'}</td>
+        <tr key={u.id}><td>{u.name}</td><td>{u.username}</td><td><span className="tag">{u.designation}</span></td><td>{u.job_title || '—'}</td>
+          <td className="wrap">{u.department ? u.department + (u.college ? ' (' + u.college + ')' : '') : '—'}</td><td className="wrap">{(u.subjects || []).join('; ') || '—'}</td>
           <td><button className="btn" onClick={() => setEd(u.id)}>Edit</button>{u.id !== meId && <button className="btn r" onClick={() => del(u)}>Delete</button>}</td></tr>,
-        ed === u.id && <tr key={u.id + 'e'}><td colSpan="5" className="editrow"><EditPanel u={u} courses={courses} onClose={() => setEd(null)} onDone={onDone} onMsg={onMsg} /></td></tr>
+        ed === u.id && <tr key={u.id + 'e'}><td colSpan="7" className="editrow"><EditPanel u={u} courses={courses} departments={departments} onClose={() => setEd(null)} onDone={onDone} onMsg={onMsg} /></td></tr>
       ])}</tbody>
     </table></div>
   );

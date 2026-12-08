@@ -1,6 +1,6 @@
 import { useRef } from 'react';
 import { api, useGet, fileUrl } from '../api';
-import { Badge, Stat, Card, Msg, useMsg, EMPTY, semText, fmt } from '../ui.jsx';
+import { Badge, Stat, Card, Msg, useMsg, EMPTY, semText, fmt, fileOk } from '../ui.jsx';
 export default function Staff({ me }) {
   const [meta] = useGet('/meta', EMPTY); const [subs, reload] = useGet('/submissions', []); const [mine] = useGet('/my-subjects', []);
   const [msg, setMsg] = useMsg(); const ref = useRef(); const tgt = useRef();
@@ -10,6 +10,7 @@ export default function Staff({ me }) {
   const pctAll = total ? Math.round(ok / total * 100) : 0;
   const up = async e => {
     const file = e.target.files[0]; e.target.value = ''; if (!file || !tgt.current) return;
+    if (!fileOk(file)) return setMsg({ t: 'err', s: 'Only PDF or image files (JPG, PNG, GIF, WEBP) can be submitted.' });
     const fd = new FormData(); fd.append('requirementId', tgt.current.r); fd.append('subjectId', tgt.current.s); fd.append('file', file);
     try { await api('/submissions', { method: 'POST', form: fd }); setMsg({ t: 'ok', s: 'File submitted.' }); reload(); } catch (x) { setMsg({ t: 'err', s: x.message }); }
   };
@@ -31,13 +32,13 @@ export default function Staff({ me }) {
             <div className="tw"><table>
               <thead><tr><th>#</th><th>Requirement</th><th>Status</th><th>Submission Date</th><th>Action</th></tr></thead>
               <tbody>{rows.map((x, i) => <tr key={x.r.id}><td>{i + 1}</td><td>{x.r.name}</td><td><Badge s={x.s ? x.s.status : 'Pending'} /></td><td>{x.s ? fmt(x.s.created_at) : '—'}</td>
-                <td>{x.s && <a className="btn" href={fileUrl(x.s.id)} target="_blank" rel="noreferrer">View</a>}
+                <td>{x.s && <><a className="btn" href={fileUrl(x.s.id)} target="_blank" rel="noreferrer">View</a><a className="btn" href={fileUrl(x.s.id, true)}>Download</a></>}
                   {active && <button className={'btn' + (x.s ? '' : ' f')} onClick={() => { tgt.current = { r: x.r.id, s: sb.id }; ref.current.click(); }}>{x.s ? 'Replace' : 'Upload'}</button>}</td></tr>)}</tbody>
             </table></div>
           </Card>
         );
       })}
-      <input ref={ref} type="file" hidden onChange={up} />
+      <input ref={ref} type="file" accept=".pdf,image/*" hidden onChange={up} />
       {pctAll >= 60 && <div className="ok-card"><b>✔ You’re on track!</b><div>Keep going and complete all required documents.</div></div>}
     </>
   );

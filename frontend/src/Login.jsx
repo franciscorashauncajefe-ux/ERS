@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { api } from './api';
+import { pwHint } from './ui.jsx';
 export default function Login({ setup, onIn }) {
   const [f, setF] = useState({ name: '', username: '', password: '' }); const [err, setErr] = useState('');
   const set = k => e => setF({ ...f, [k]: e.target.value });
@@ -21,6 +22,7 @@ export default function Login({ setup, onIn }) {
         {setup && <input placeholder="Full name" value={f.name} onChange={set('name')} />}
         <input placeholder="Username" value={f.username} onChange={set('username')} />
         <input type="password" placeholder="Password" value={f.password} onChange={set('password')} onKeyDown={e => e.key === 'Enter' && go()} />
+        {setup && <small className="hint">{pwHint}</small>}
         <button className="btn f big" onClick={go}>{setup ? 'Create Admin & Sign in' : 'Sign in'}</button>
       </div></div>
     </div>

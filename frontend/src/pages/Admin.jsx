@@ -44,16 +44,30 @@ function Semesters({ meta, onDone, onMsg }) {
       <input type="date" value={f.start_date} onChange={e => setF({ ...f, start_date: e.target.value })} /><span>to</span><input type="date" value={f.end_date} onChange={e => setF({ ...f, end_date: e.target.value })} />
       <button className="btn f" onClick={add}>Add semester</button></div></>}</div></Card>);
 }
+function Departments({ meta, onDone, onMsg }) {
+  const [cid, setCid] = useState(''); const [name, setName] = useState('');
+  const col = +cid || (meta.colleges[0] || {}).id;
+  const run = async (path, method, body) => { try { await api(path, { method, body }); onDone(); } catch (x) { onMsg({ t: 'err', s: x.message }); } };
+  return (<Card t="Departments"><div className="cb">{!meta.colleges.length ? 'Add a college first.' : <>
+    <div className="form" style={{ marginBottom: 10 }}><select value={col} onChange={e => setCid(e.target.value)}>{meta.colleges.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select>
+      <input placeholder="Add department" value={name} onChange={e => setName(e.target.value)} />
+      <button className="btn f" onClick={() => { if (!name.trim()) return; run('/departments', 'POST', { college_id: col, name }); setName(''); }}>Add</button></div>
+    {meta.departments.map(d => <div key={d.id} className="form" style={{ padding: '6px 0', borderTop: '1px solid var(--ln)' }}><span style={{ flex: 1 }}>{d.name} <small className="sub">— {(meta.colleges.find(c => c.id === d.college_id) || {}).name}</small></span>
+      <button className="btn r" onClick={() => confirm('Remove ' + d.name + '?') && run('/departments/' + d.id, 'DELETE')}>Remove</button></div>)}</>}</div></Card>);
+}
 export default function Admin({ me, page }) {
   const [meta, reloadMeta] = useGet('/meta', EMPTY); const [users, reloadUsers] = useGet('/users', []); const [subs] = useGet('/submissions', []); const [msg, setMsg] = useMsg();
+  const deptOpts = meta.departments.map(d => ({ ...d, label: ((meta.colleges.find(c => c.id === d.college_id) || {}).name || '') + ' – ' + d.name }));
   if (page === 'Settings') return (<><h2>Courses & School Year</h2><p className="sub">These settings apply to everyone.</p><Msg m={msg} />
     <ListEditor title="School Years" path="/years" items={meta.years} onDone={reloadMeta} onMsg={setMsg} />
     <Semesters meta={meta} onDone={reloadMeta} onMsg={setMsg} />
+    <ListEditor title="Colleges" path="/colleges" items={meta.colleges} onDone={reloadMeta} onMsg={setMsg} />
+    <Departments meta={meta} onDone={reloadMeta} onMsg={setMsg} />
     <ListEditor title="Courses" path="/courses" items={meta.courses} onDone={reloadMeta} onMsg={setMsg} />
     <ListEditor title="Requirements" path="/requirements" items={meta.reqs} onDone={reloadMeta} onMsg={setMsg} /></>);
   if (page === 'Accounts') return (<><h2>Accounts</h2><p className="sub">Create chairpersons, instructors and admins. Chairpersons and instructors belong to a course.</p><Msg m={msg} />
-    <Card t="Add Account"><div className="cb">{meta.courses.length ? <AccountForm roles={['chair', 'staff', 'admin']} courses={meta.courses} onDone={reloadUsers} onMsg={setMsg} /> : 'Add a course first under Courses & School Year.'}</div></Card>
-    <Card t="All Accounts"><AccountTable list={users} meId={me.id} courses={meta.courses} onDone={reloadUsers} onMsg={setMsg} /></Card></>);
+    <Card t="Add Account"><div className="cb">{meta.courses.length ? <AccountForm roles={['chair', 'staff', 'admin']} courses={meta.courses} departments={deptOpts} onDone={reloadUsers} onMsg={setMsg} /> : 'Add a course first under Courses & School Year.'}</div></Card>
+    <Card t="All Accounts"><AccountTable list={users} meId={me.id} courses={meta.courses} departments={deptOpts} onDone={reloadUsers} onMsg={setMsg} /></Card></>);
   return (<><h2>Welcome back,<span>{me.name}!</span></h2><p className="sub">Administrator overview.</p>
     <div className="stats"><Stat n={meta.years.find(y => y.active)?.name || '—'} l="Active school year" /><Stat n={(meta.semesters.find(x => x.id === meta.current_semester) || {}).name || '—'} l="Current semester" /><Stat n={meta.courses.length} l="Courses" /><Stat n={users.length} l="Accounts" /><Stat n={subs.length} l="Submissions" /></div></>);
 }
