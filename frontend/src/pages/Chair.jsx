@@ -19,7 +19,7 @@ export default function Chair({ me, page }) {
   const [subs, reload] = useGet('/submissions' + (period ? '?year=' + period.split(':')[0] + '&semester=' + period.split(':')[1] : ''), []);
   const [staff, reloadStaff] = useGet('/users', []); const [msg, setMsg] = useMsg();
   useEffect(() => { setViewId(null); }, [page]);
-  const myCourses = meta.courses.filter(c => (me.course_ids || []).includes(c.id));
+  const myCourses = meta.courses.filter(c => !c.department_id || c.department_id === me.department_id || (me.course_ids || []).includes(c.id));
   const ay = meta.years.find(y => y.active); const def = ay ? ay.id + ':' + meta.current_semester : ''; const past = !!period && period !== def;
   const cur = meta.semesters.find(s => s.id === meta.current_semester);
   const setStatus = async (s, status) => { try { await api(`/submissions/${s.id}/status`, { method: 'PATCH', body: { status } }); reload(); } catch (x) { setMsg({ t: 'err', s: x.message }); } };
@@ -30,9 +30,9 @@ export default function Chair({ me, page }) {
     return { a, n_sub, tot, n, p: tot ? Math.round(n / tot * 100) : 0 };
   }).sort(SORTS[sort][1]);
 
-  if (page === 'Staff') return (<><h2>Instructors / Staff</h2><p className="sub">{me.designation}</p><Msg m={msg} />
-    <Card t="Add Instructor / Staff"><div className="cb"><AccountForm roles={['staff']} courses={myCourses} onDone={reloadStaff} onMsg={setMsg} /></div></Card>
-    <Card t="Your Staff"><AccountTable list={staff} meId={me.id} courses={myCourses} onDone={reloadStaff} onMsg={setMsg} /></Card></>);
+  if (page === 'Staff') return (<><h2>Instructors / Staff</h2><p className="sub">Chairperson · {me.department || 'No department assigned yet'}</p><Msg m={msg} />
+    <Card t="Add Instructor / Staff"><div className="cb"><AccountForm kind="staff" courses={myCourses} onDone={reloadStaff} onMsg={setMsg} /></div></Card>
+    <Card t="Your Staff"><AccountTable kind="staff" list={staff} meId={me.id} courses={myCourses} onDone={reloadStaff} onMsg={setMsg} /></Card></>);
 
   if (page === 'Submissions') return (<><h2>Submissions</h2><p className="sub">Review the files submitted by your instructors.</p>{picker}<Msg m={msg} />
     <Card><div className="tw"><table><thead><tr><th>Instructor</th><th>Subject</th><th>Requirement</th><th>File</th><th>Date</th><th>Status</th><th>Action</th></tr></thead>
@@ -59,7 +59,7 @@ export default function Chair({ me, page }) {
       })}</>);
   }
 
-  return (<><h2>Welcome back,<span>{me.name}!</span></h2><p className="sub">{me.designation} · {semText(cur)}</p>{picker}<Msg m={msg} />
+  return (<><h2>Welcome back,<span>{me.name}!</span></h2><p className="sub">Chairperson · {me.department || 'No department assigned yet'} · {semText(cur)}</p>{picker}<Msg m={msg} />
     <div className="stats"><Stat n={staff.length} l="Instructors" /><Stat n={subs.length} l="Files submitted" /><Stat n={subs.filter(s => s.status === 'Submitted').length} l="For review" /><Stat n={subs.filter(s => s.status === 'Incomplete').length} l="Incomplete" /></div>
     <Card t="Instructor Progress">
       <div className="cb" style={{ paddingBottom: 4 }}><div className="form"><span className="sub" style={{ margin: 0 }}>Sort by</span>

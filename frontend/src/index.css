@@ -8,6 +8,7 @@ header{background:linear-gradient(90deg,var(--gd),var(--g) 55%,var(--g2));color:
 .avatar{width:36px;height:36px;border-radius:50%;background:#fff;color:var(--g);display:grid;place-items:center;font-weight:800;font-size:15px}
 .layout{display:flex;min-height:calc(100vh - 64px)}
 nav{width:230px;flex:none;background:var(--card);border-right:1px solid var(--ln);padding:16px 12px;position:sticky;top:64px;height:calc(100vh - 64px);overflow-y:auto;align-self:flex-start}
+.tabs{display:flex;gap:6px;margin-bottom:16px;flex-wrap:wrap}.tab{border:1px solid var(--ln);background:#fff;color:var(--tx);padding:8px 18px;border-radius:99px;font:inherit;font-weight:600;cursor:pointer}.tab.on{background:var(--g);border-color:var(--g);color:#fff}
 .hint{flex-basis:100%;color:var(--mu);font-size:12px}
 nav button{display:flex;gap:10px;align-items:center;width:100%;text-align:left;border:0;background:none;color:var(--tx);padding:10px 12px;border-radius:10px;font:inherit;font-weight:600;cursor:pointer;margin-bottom:4px;transition:.15s}
 nav button i{font-style:normal;width:22px;height:22px;display:grid;place-items:center;border-radius:6px;background:var(--gl);color:var(--g);font-size:13px}

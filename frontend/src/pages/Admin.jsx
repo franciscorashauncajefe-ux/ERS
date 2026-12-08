@@ -55,19 +55,40 @@ function Departments({ meta, onDone, onMsg }) {
     {meta.departments.map(d => <div key={d.id} className="form" style={{ padding: '6px 0', borderTop: '1px solid var(--ln)' }}><span style={{ flex: 1 }}>{d.name} <small className="sub">— {(meta.colleges.find(c => c.id === d.college_id) || {}).name}</small></span>
       <button className="btn r" onClick={() => confirm('Remove ' + d.name + '?') && run('/departments/' + d.id, 'DELETE')}>Remove</button></div>)}</>}</div></Card>);
 }
+function Courses({ meta, deptOpts, onDone, onMsg }) {
+  const [v, setV] = useState(''); const [other, setOther] = useState(false); const [dep, setDep] = useState('');
+  const opts = PRESET_COURSES.filter(n => !meta.courses.some(c => c.name === n));
+  const run = async (path, method, body) => { try { await api(path, { method, body }); onDone(); } catch (x) { onMsg({ t: 'err', s: x.message }); } };
+  return (<Card t="Courses"><div className="cb">
+    <div className="form" style={{ marginBottom: 10 }}>
+      <select value={other ? '__other' : v} onChange={e => { if (e.target.value === '__other') { setOther(true); setV(''); } else { setOther(false); setV(e.target.value); } }}>
+        <option value="">Choose course…</option>{opts.map(n => <option key={n}>{n}</option>)}<option value="__other">Other (type your own)…</option></select>
+      {other && <input placeholder="Type course name" value={v} onChange={e => setV(e.target.value)} />}
+      <select value={dep} onChange={e => setDep(e.target.value)}><option value="">Department…</option>{deptOpts.map(d => <option key={d.id} value={d.id}>{d.label}</option>)}</select>
+      <button className="btn f" onClick={() => { if (!v.trim()) return; run('/courses', 'POST', { name: v, department_id: dep }); setV(''); setOther(false); }}>Add</button></div>
+    {meta.courses.map(c => <div key={c.id} className="form" style={{ padding: '6px 0', borderTop: '1px solid var(--ln)' }}><span style={{ flex: 1 }}>{c.name} <small className="sub">({c.code})</small></span>
+      <select value={c.department_id || ''} onChange={e => run('/courses/' + c.id, 'PATCH', { department_id: e.target.value })}><option value="">No department</option>{deptOpts.map(d => <option key={d.id} value={d.id}>{d.label}</option>)}</select>
+      <button className="btn r" onClick={() => confirm('Remove ' + c.name + '?') && run('/courses/' + c.id, 'DELETE')}>Remove</button></div>)}
+  </div></Card>);
+}
 export default function Admin({ me, page }) {
-  const [meta, reloadMeta] = useGet('/meta', EMPTY); const [users, reloadUsers] = useGet('/users', []); const [subs] = useGet('/submissions', []); const [msg, setMsg] = useMsg();
+  const [meta, reloadMeta] = useGet('/meta', EMPTY); const [users, reloadUsers] = useGet('/users', []); const [subs] = useGet('/submissions', []); const [msg, setMsg] = useMsg(); const [tab, setTab] = useState('chair');
   const deptOpts = meta.departments.map(d => ({ ...d, label: ((meta.colleges.find(c => c.id === d.college_id) || {}).name || '') + ' – ' + d.name }));
   if (page === 'Settings') return (<><h2>Courses & School Year</h2><p className="sub">These settings apply to everyone.</p><Msg m={msg} />
     <ListEditor title="School Years" path="/years" items={meta.years} onDone={reloadMeta} onMsg={setMsg} />
     <Semesters meta={meta} onDone={reloadMeta} onMsg={setMsg} />
     <ListEditor title="Colleges" path="/colleges" items={meta.colleges} onDone={reloadMeta} onMsg={setMsg} />
     <Departments meta={meta} onDone={reloadMeta} onMsg={setMsg} />
-    <ListEditor title="Courses" path="/courses" items={meta.courses} onDone={reloadMeta} onMsg={setMsg} />
+    <Courses meta={meta} deptOpts={deptOpts} onDone={reloadMeta} onMsg={setMsg} />
     <ListEditor title="Requirements" path="/requirements" items={meta.reqs} onDone={reloadMeta} onMsg={setMsg} /></>);
-  if (page === 'Accounts') return (<><h2>Accounts</h2><p className="sub">Create chairpersons, instructors and admins. Chairpersons and instructors belong to a course.</p><Msg m={msg} />
-    <Card t="Add Account"><div className="cb">{meta.courses.length ? <AccountForm roles={['chair', 'staff', 'admin']} courses={meta.courses} departments={deptOpts} onDone={reloadUsers} onMsg={setMsg} /> : 'Add a course first under Courses & School Year.'}</div></Card>
-    <Card t="All Accounts"><AccountTable list={users} meId={me.id} courses={meta.courses} departments={deptOpts} onDone={reloadUsers} onMsg={setMsg} /></Card></>);
+  if (page === 'Accounts') {
+    const TABS = [['chair', 'Chairpersons'], ['staff', 'Instructors'], ['admin', 'Administrators']]; const label = TABS.find(t => t[0] === tab)[1];
+    return (<><h2>Accounts</h2><p className="sub">Chairpersons, instructors and administrators are managed separately.</p><Msg m={msg} />
+      <div className="tabs">{TABS.map(([k, l]) => <button key={k} className={'tab' + (tab === k ? ' on' : '')} onClick={() => setTab(k)}>{l}</button>)}</div>
+      <Card t={'Add ' + label.slice(0, -1).toLowerCase()}><div className="cb">{tab !== 'admin' && !deptOpts.length ? 'Add a college and a department first under Courses & School Year.' :
+        <AccountForm key={tab} kind={tab} courses={meta.courses} departments={deptOpts} onDone={reloadUsers} onMsg={setMsg} />}</div></Card>
+      <Card t={label}><AccountTable kind={tab} list={users.filter(u => u.role === tab)} meId={me.id} courses={meta.courses} departments={deptOpts} onDone={reloadUsers} onMsg={setMsg} /></Card></>);
+  }
   return (<><h2>Welcome back,<span>{me.name}!</span></h2><p className="sub">Administrator overview.</p>
     <div className="stats"><Stat n={meta.years.find(y => y.active)?.name || '—'} l="Active school year" /><Stat n={(meta.semesters.find(x => x.id === meta.current_semester) || {}).name || '—'} l="Current semester" /><Stat n={meta.courses.length} l="Courses" /><Stat n={users.length} l="Accounts" /><Stat n={subs.length} l="Submissions" /></div></>);
 }

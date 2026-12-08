@@ -33,7 +33,9 @@ export default function Staff({ me }) {
               <thead><tr><th>#</th><th>Requirement</th><th>Status</th><th>Submission Date</th><th>Action</th></tr></thead>
               <tbody>{rows.map((x, i) => <tr key={x.r.id}><td>{i + 1}</td><td>{x.r.name}</td><td><Badge s={x.s ? x.s.status : 'Pending'} /></td><td>{x.s ? fmt(x.s.created_at) : '—'}</td>
                 <td>{x.s && <><a className="btn" href={fileUrl(x.s.id)} target="_blank" rel="noreferrer">View</a><a className="btn" href={fileUrl(x.s.id, true)}>Download</a></>}
-                  {active && <button className={'btn' + (x.s ? '' : ' f')} onClick={() => { tgt.current = { r: x.r.id, s: sb.id }; ref.current.click(); }}>{x.s ? 'Replace' : 'Upload'}</button>}</td></tr>)}</tbody>
+                  {active
+                    ? <button className={'btn' + (x.s ? '' : ' f')} onClick={() => { tgt.current = { r: x.r.id, s: sb.id }; ref.current.click(); }}>{x.s ? 'Replace' : 'Upload'}</button>
+                    : !x.s && <small className="sub">Walang active school year</small>}</td></tr>)}</tbody>
             </table></div>
           </Card>
         );

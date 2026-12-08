@@ -29,10 +29,13 @@ if (!(await q("SHOW COLUMNS FROM submissions LIKE 'subject_id'")).length) {
 await q('CREATE TABLE IF NOT EXISTS colleges (id INT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(160) UNIQUE NOT NULL)');
 await q('CREATE TABLE IF NOT EXISTS departments (id INT AUTO_INCREMENT PRIMARY KEY, college_id INT NOT NULL, name VARCHAR(160) NOT NULL)');
 if (!(await q("SHOW COLUMNS FROM users LIKE 'department_id'")).length) await q("ALTER TABLE users ADD COLUMN department_id INT NULL, ADD COLUMN job_title VARCHAR(80) NOT NULL DEFAULT ''");
+if (!(await q("SHOW COLUMNS FROM courses LIKE 'department_id'")).length) await q('ALTER TABLE courses ADD COLUMN department_id INT NULL');
 const pwError = p => (!p || p.length < 8 ? 'Password must be at least 8 characters.' : !/[A-Z]/.test(p) ? 'Password needs at least 1 uppercase letter.' : !/[^A-Za-z0-9]/.test(p) ? 'Password needs at least 1 special character (for example ! @ # $).' : '');
 const CODES = { 'BS Agricultural and Biosystems Engineering': 'BSABE', 'BS Architecture': 'BSArch', 'BS Civil Engineering': 'BSCE', 'BS Computer Engineering': 'BSCpE', 'BS Computer Science': 'BSCS', 'BS Electrical Engineering': 'BSEE', 'BS Electronics and Communication Engineering': 'BSECE', 'BS Industrial Engineering': 'BSIE', 'BS Industrial Technology': 'BSIndT', 'BS Information Technology': 'BSIT' };
 const codeOf = n => CODES[n] || (!/\s/.test(n) ? n : (/^BS\s/i.test(n) ? 'BS' : '') + n.replace(/^BS\s+/i, '').split(/\s+/).filter(w => /^[A-Z]/.test(w)).map(w => w[0]).join(''));
-const designation = (u, courses) => u.role === 'admin' ? 'Administrator' : (u.course_ids || []).map(id => codeOf((courses.find(c => c.id === id) || {}).name || '?')).join('/') + (u.role === 'chair' ? '-Chairperson' : '-Faculty');
+const designation = (u, courses) => u.role === 'admin' ? 'Administrator' : u.role === 'chair' ? 'Chairperson' : (u.course_ids || []).map(id => codeOf((courses.find(c => c.id === id) || {}).name || '?')).join('/') + '-Faculty';
+const inScope = (chair, t) => !!((chair.department_id && t.department_id === chair.department_id) || chair.course_ids.includes(t.course_id));
+const courseAllowed = async (chair, cid) => { const [c] = await q('SELECT department_id FROM courses WHERE id=?', [cid]); return !!c && (!c.department_id || c.department_id === chair.department_id || chair.course_ids.includes(+cid)); };
 const pickSemester = rows => { const t = new Date().toLocaleDateString('en-CA'); return rows.find(r => r.start_date <= t && t <= r.end_date) || [...rows].reverse().find(r => r.start_date <= t) || rows[0] || null; };
 const semesterFor = async yearId => (pickSemester(await q('SELECT * FROM semesters WHERE school_year_id=? ORDER BY start_date', [yearId])) || { id: 0 }).id;
 const courseIdsOf = async u => u.role === 'chair' ? (await q('SELECT course_id FROM user_courses WHERE user_id=?', [u.id])).map(r => r.course_id) : (u.course_id ? [u.course_id] : []);
@@ -114,6 +117,11 @@ app.post('/api/departments', auth('admin'), wrap(async (req, res) => {
 app.delete('/api/departments/:id', auth('admin'), wrap(async (req, res) => {
   await q('UPDATE users SET department_id=NULL WHERE department_id=?', [req.params.id]); await q('DELETE FROM departments WHERE id=?', [req.params.id]); res.json({ ok: true });
 }));
+app.post('/api/courses', auth('admin'), wrap(async (req, res) => {
+  const n = (req.body.name || '').trim(); if (!n) return res.status(400).json({ error: 'Name is required.' });
+  await q('INSERT INTO courses(name,department_id) VALUES(?,?)', [n, +req.body.department_id || null]); res.json({ ok: true });
+}));
+app.patch('/api/courses/:id', auth('admin'), wrap(async (req, res) => { await q('UPDATE courses SET department_id=? WHERE id=?', [+req.body.department_id || null, req.params.id]); res.json({ ok: true }); }));
 app.post('/api/:t(years|courses|requirements)', auth('admin'), wrap(async (req, res) => {
   if (!req.body.name?.trim()) return res.status(400).json({ error: 'Name is required.' });
   await q(`INSERT INTO ${T[req.params.t]}(name) VALUES(?)`, [req.body.name.trim()]); res.json({ ok: true });
@@ -124,14 +132,14 @@ app.put('/api/years/:id/active', auth('admin'), wrap(async (req, res) => { await
 // ---- Accounts (admin: anyone, chairperson: staff of own courses)
 app.get('/api/users', auth('admin', 'chair'), wrap(async (req, res) => {
   const rows = req.user.role === 'admin' ? await q('SELECT id,name,username,role,course_id,department_id,job_title FROM users ORDER BY role,name')
-    : await q('SELECT id,name,username,role,course_id,department_id,job_title FROM users WHERE role="staff" AND course_id IN (?) ORDER BY name', [inList(req.user.course_ids)]);
+    : await q('SELECT id,name,username,role,course_id,department_id,job_title FROM users WHERE role="staff" AND (department_id = ? OR course_id IN (?)) ORDER BY name', [req.user.department_id || 0, inList(req.user.course_ids)]);
   const names = Object.fromEntries((await q('SELECT id,name FROM courses')).map(c => [c.id, c.name]));
   const uc = await q('SELECT user_id,course_id FROM user_courses');
   const courseRows = await q('SELECT id,name FROM courses'); const subs = await q('SELECT id,user_id,subject FROM user_subjects ORDER BY id');
-  const deps = await q('SELECT d.id, d.name department, c.name college FROM departments d JOIN colleges c ON c.id=d.college_id');
+  const deps = await q('SELECT d.id dep_id, d.name department, c.name college FROM departments d JOIN colleges c ON c.id=d.college_id');
   res.json(rows.map(u => {
     const ids = u.role === 'chair' ? uc.filter(x => x.user_id === u.id).map(x => x.course_id) : (u.course_id ? [u.course_id] : []);
-    return { ...u, course_ids: ids, course: ids.map(i => names[i]).filter(Boolean).join(', '), designation: designation({ role: u.role, course_ids: ids }, courseRows), subjects: subs.filter(x => x.user_id === u.id).map(x => x.subject), subject_items: subs.filter(x => x.user_id === u.id).map(x => ({ id: x.id, name: x.subject })), ...(deps.find(d => d.id === u.department_id) || {}) };
+    return { ...u, course_ids: ids, course: ids.map(i => names[i]).filter(Boolean).join(', '), designation: designation({ role: u.role, course_ids: ids }, courseRows), subjects: subs.filter(x => x.user_id === u.id).map(x => x.subject), subject_items: subs.filter(x => x.user_id === u.id).map(x => ({ id: x.id, name: x.subject })), ...(deps.find(d => d.dep_id === u.department_id) || {}) };
   }));
 }));
 const idsFrom = v => (Array.isArray(v) ? v : []).map(Number).filter(Boolean);
@@ -146,11 +154,12 @@ const syncSubjects = async (uid, names) => {
 };
 app.post('/api/users', auth('admin', 'chair'), wrap(async (req, res) => {
   let { name, username, password, role, course_id, course_ids, department_id, job_title } = req.body; course_id = +course_id || null;
-  if (req.user.role === 'chair') { role = 'staff'; if (!req.user.course_ids.includes(course_id)) return res.status(400).json({ error: 'Choose one of your courses.' }); }
+  if (req.user.role === 'chair') { role = 'staff'; if (!(await courseAllowed(req.user, course_id))) return res.status(400).json({ error: 'Choose one of your courses.' }); }
   if (!name || !username || !password || !['admin', 'chair', 'staff'].includes(role)) return res.status(400).json({ error: 'Fill all fields.' });
   if (pwError(password)) return res.status(400).json({ error: pwError(password) });
   const ids = idsFrom(course_ids);
-  if (role === 'chair' && !ids.length) return res.status(400).json({ error: 'Choose at least one course.' });
+  if (role === 'chair' && !(+department_id)) return res.status(400).json({ error: 'Choose a department.' });
+  if (role === 'staff' && req.user.role === 'admin' && !(+department_id)) return res.status(400).json({ error: 'Choose a department.' });
   if (role === 'staff' && !course_id) return res.status(400).json({ error: 'Choose a course.' });
   const subjects = cleanSubjects(req.body.subjects);
   if (role === 'staff' && !subjects.length) return res.status(400).json({ error: 'Add at least one subject.' });
@@ -161,7 +170,7 @@ app.post('/api/users', auth('admin', 'chair'), wrap(async (req, res) => {
 }));
 app.patch('/api/users/:id', auth('admin', 'chair'), wrap(async (req, res) => {
   const [t] = await q('SELECT * FROM users WHERE id=?', [req.params.id]);
-  if (!t || (req.user.role === 'chair' && (t.role !== 'staff' || !req.user.course_ids.includes(t.course_id)))) return res.status(403).json({ error: 'Not allowed.' });
+  if (!t || (req.user.role === 'chair' && (t.role !== 'staff' || !inScope(req.user, t)))) return res.status(403).json({ error: 'Not allowed.' });
   const { name, password } = req.body;
   if (name?.trim()) await q('UPDATE users SET name=? WHERE id=?', [name.trim(), t.id]);
   if (typeof req.body.job_title === 'string') await q('UPDATE users SET job_title=? WHERE id=?', [req.body.job_title.trim().slice(0, 80), t.id]);
@@ -172,7 +181,7 @@ app.patch('/api/users/:id', auth('admin', 'chair'), wrap(async (req, res) => {
   }
   if (t.role === 'staff' && req.body.course_id) {
     const c = +req.body.course_id;
-    if (req.user.role === 'chair' && !req.user.course_ids.includes(c)) return res.status(400).json({ error: 'Choose one of your courses.' });
+    if (req.user.role === 'chair' && !(await courseAllowed(req.user, c))) return res.status(400).json({ error: 'Choose one of your courses.' });
     await q('UPDATE users SET course_id=? WHERE id=?', [c, t.id]);
   }
   if (t.role === 'chair' && req.user.role === 'admin' && req.body.course_ids) {
@@ -182,8 +191,8 @@ app.patch('/api/users/:id', auth('admin', 'chair'), wrap(async (req, res) => {
   res.json({ ok: true });
 }));
 app.delete('/api/users/:id', auth('admin', 'chair'), wrap(async (req, res) => {
-  const [t] = await q('SELECT role,course_id FROM users WHERE id=?', [req.params.id]);
-  if (!t || +req.params.id === req.user.id || (req.user.role === 'chair' && (t.role !== 'staff' || !req.user.course_ids.includes(t.course_id)))) return res.status(403).json({ error: 'Not allowed.' });
+  const [t] = await q('SELECT role,course_id,department_id FROM users WHERE id=?', [req.params.id]);
+  if (!t || +req.params.id === req.user.id || (req.user.role === 'chair' && (t.role !== 'staff' || !inScope(req.user, t)))) return res.status(403).json({ error: 'Not allowed.' });
   for (const f of await q('SELECT stored_name FROM submissions WHERE user_id=?', [req.params.id])) fs.rm(path.join('uploads', f.stored_name), () => {});
   await q('DELETE FROM submissions WHERE user_id=?', [req.params.id]); await q('DELETE FROM user_courses WHERE user_id=?', [req.params.id]); await q('DELETE FROM user_subjects WHERE user_id=?', [req.params.id]);
   await q('DELETE FROM users WHERE id=?', [req.params.id]); res.json({ ok: true });
@@ -197,7 +206,7 @@ app.get('/api/submissions', auth(), wrap(async (req, res) => {
   const sem = req.query.semester !== undefined ? +req.query.semester : await semesterFor(y.id);
   const p = [y.id, sem];
   if (req.user.role === 'staff') { sql += ' AND s.user_id=?'; p.push(req.user.id); }
-  else if (req.user.role === 'chair') { sql += ' AND u.course_id IN (?)'; p.push(inList(req.user.course_ids)); }
+  else if (req.user.role === 'chair') { sql += ' AND (u.department_id = ? OR u.course_id IN (?))'; p.push(req.user.department_id || 0, inList(req.user.course_ids)); }
   res.json(await q(sql + ' ORDER BY s.created_at DESC', p));
 }));
 app.post('/api/submissions', auth('staff'), upload.single('file'), wrap(async (req, res) => {
@@ -213,13 +222,13 @@ app.post('/api/submissions', auth('staff'), upload.single('file'), wrap(async (r
 }));
 app.patch('/api/submissions/:id/status', auth('admin', 'chair'), wrap(async (req, res) => {
   if (!['Approved', 'Incomplete'].includes(req.body.status)) return res.status(400).json({ error: 'Invalid status.' });
-  const [s] = await q('SELECT u.course_id FROM submissions s JOIN users u ON u.id=s.user_id WHERE s.id=?', [req.params.id]);
-  if (!s || (req.user.role === 'chair' && !req.user.course_ids.includes(s.course_id))) return res.status(403).json({ error: 'Not allowed.' });
+  const [s] = await q('SELECT u.course_id, u.department_id FROM submissions s JOIN users u ON u.id=s.user_id WHERE s.id=?', [req.params.id]);
+  if (!s || (req.user.role === 'chair' && !inScope(req.user, s))) return res.status(403).json({ error: 'Not allowed.' });
   await q('UPDATE submissions SET status=? WHERE id=?', [req.body.status, req.params.id]); res.json({ ok: true });
 }));
 app.get('/api/files/:id', auth(), wrap(async (req, res) => {
-  const [s] = await q('SELECT s.*,u.course_id FROM submissions s JOIN users u ON u.id=s.user_id WHERE s.id=?', [req.params.id]);
-  const ok = s && (req.user.role === 'admin' || (req.user.role === 'staff' && s.user_id === req.user.id) || (req.user.role === 'chair' && req.user.course_ids.includes(s.course_id)));
+  const [s] = await q('SELECT s.*,u.course_id,u.department_id FROM submissions s JOIN users u ON u.id=s.user_id WHERE s.id=?', [req.params.id]);
+  const ok = s && (req.user.role === 'admin' || (req.user.role === 'staff' && s.user_id === req.user.id) || (req.user.role === 'chair' && inScope(req.user, s)));
   if (!ok) return res.status(404).json({ error: 'Not found.' });
   const fp = path.resolve('uploads', s.stored_name);
   if (req.query.download) return res.download(fp, s.file_name);
